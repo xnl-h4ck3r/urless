@@ -46,17 +46,14 @@ setup(
     packages=find_packages(),
     version=__import__("urless").__version__,
     description="De-clutter a list of URLs",
-    long_description=open("README.md").read(),
+    long_description=open("README.md", encoding="utf-8").read(),
     long_description_content_type="text/markdown",
     author="@xnl-h4ck3r",
     url="https://github.com/xnl-h4ck3r/urless",
     zip_safe=False,
     install_requires=[
-        "argparse",
         "pyyaml",
         "termcolor",
-        "urlparse3",
-        "chardet",
         "requests",
     ],
     entry_points={
