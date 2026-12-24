@@ -40,7 +40,7 @@ FILTER_EXTENSIONS = ""
 FILTER_KEYWORDS = ""
 LANGUAGE = ""
 REMOVE_PARAMS = ""
-reFilterKeywords = ""
+reFilterKeywords = None
 badExtensions = ()
 removeParams = set()
 
@@ -166,180 +166,99 @@ def showBanner():
     showVersion()
 
 
+def getConfigPath():
+    """
+    Get the default path of config.yml, depending on the OS
+    """
+    if os.name == "nt":
+        return Path(os.getenv("APPDATA", "")) / "urless" / "config.yml"
+    return Path(os.path.expanduser("~")) / ".config" / "urless" / "config.yml"
+
+
+def getConfigValue(config, key, default, showWarning=True):
+    """
+    Get a value from the config file, or the default if there isn't one. Use "" in the config file for an empty list
+    """
+    value = config.get(key)
+    if value is None:
+        if showWarning and not usingConfigDefaults:
+            message = f"No value for {key} in config.yml - default set"
+            writerr(colored(message, "yellow"))
+        return default
+    return str(value)
+
+
+def splitList(value):
+    """
+    Get the values from a comma separated list, ignoring any that are blank
+    """
+    return [item.strip() for item in value.split(",") if item.strip() != ""]
+
+
+def createRegex(value):
+    """
+    Create a regex to match any value in a comma separated list, or None if the list is empty
+    """
+    patterns = []
+    for pattern in splitList(value):
+        try:
+            re.compile("|(?:" + pattern + ")")
+        except re.error as e:
+            message = f'WARNING: "{pattern}" is not a valid regex ({e}), so it will be matched as plain text'
+            writerr(colored(message, "yellow"))
+            pattern = re.escape(pattern)
+        patterns.append("(?:" + pattern + ")")
+    return re.compile("|".join(patterns), re.IGNORECASE) if patterns else None
+
+
 def getConfig():
     """
-    Try to get the values from the config file, otherwise use the defaults
+    Get the values from the config file, otherwise use the defaults. Any arguments passed override the config values
     """
     global FILTER_EXTENSIONS, FILTER_KEYWORDS, LANGUAGE, REMOVE_PARAMS, reLangPart, usingConfigDefaults, reFilterKeywords, badExtensions, removeParams
+
+    config = {}
     try:
-
-        # Try to get the config file values
-        try:
-            # Put config in global location based on the OS.
-            urlessPath = (
-                Path(os.path.join(os.getenv("APPDATA", ""), "urless"))
-                if os.name == "nt"
-                else (
-                    Path(os.path.join(os.path.expanduser("~"), ".config", "urless"))
-                    if os.name == "posix"
-                    else (
-                        Path(
-                            os.path.join(
-                                os.path.expanduser("~"),
-                                "Library",
-                                "Application Support",
-                                "urless",
-                            )
-                        )
-                        if os.name == "darwin"
-                        else None
-                    )
-                )
-            )
-
-            urlessPath.absolute
-            if args.config is None:
-                if urlessPath == "":
-                    configPath = "config.yml"
-                else:
-                    configPath = Path(urlessPath / "config.yml")
-            else:
-                configPath = Path(args.config)
-            config = yaml.safe_load(open(configPath))
-
-            # If the user provided the --filter-extensions argument then it overrides the config value
-            if args.filter_keywords:
-                FILTER_KEYWORDS = args.filter_keywords
-            else:
-                try:
-                    FILTER_KEYWORDS = config.get("FILTER_KEYWORDS")
-                    if str(FILTER_KEYWORDS) == "None":
-                        writerr(
-                            colored(
-                                "No value for FILTER_KEYWORDS in config.yml - default set",
-                                "yellow",
-                            )
-                        )
-                        FILTER_KEYWORDS = DEFAULT_FILTER_KEYWORDS
-                except Exception:
-                    writerr(
-                        colored(
-                            "Unable to read FILTER_EXTENSIONS from config.yml - default set",
-                            "red",
-                        )
-                    )
-                    FILTER_KEYWORDS = DEFAULT_FILTER_KEYWORDS
-            reFilterKeywords = re.compile(
-                FILTER_KEYWORDS.replace(",", "|"), re.IGNORECASE
-            )
-
-            # If the user provided the --filter-extensions argument then it overrides the config value
-            if args.filter_extensions:
-                FILTER_EXTENSIONS = args.filter_extensions
-            else:
-                try:
-                    FILTER_EXTENSIONS = config.get("FILTER_EXTENSIONS")
-                    if str(FILTER_EXTENSIONS) == "None":
-                        writerr(
-                            colored(
-                                "No value for FILTER_EXTENSIONS in config.yml - default set",
-                                "yellow",
-                            )
-                        )
-                        FILTER_EXTENSIONS = DEFAULT_FILTER_EXTENSIONS
-                except Exception:
-                    writerr(
-                        colored(
-                            "Unable to read FILTER_EXTENSIONS from config.yml - default set",
-                            "red",
-                        )
-                    )
-                    FILTER_EXTENSIONS = DEFAULT_FILTER_EXTENSIONS
-            badExtensions = tuple(ext.lower() for ext in FILTER_EXTENSIONS.split(","))
-
-            # If the user provided the --language argument then create the regex for language codes
-            if args.language:
-                # Get the language codes
-                try:
-                    LANGUAGE = config.get("LANGUAGE")
-                    if str(LANGUAGE) == "None":
-                        writerr(
-                            colored(
-                                "No value for LANGUAGE in config.yml - default set",
-                                "yellow",
-                            )
-                        )
-                        LANGUAGE = DEFAULT_LANGUAGE
-                except Exception:
-                    writerr(
-                        colored(
-                            "Unable to read LANGUAGE from config.yml - default set",
-                            "red",
-                        )
-                    )
-                    LANGUAGE = DEFAULT_LANGUAGE
-                # Set the language regex
-                try:
-                    reLangPart = re.compile(LANGUAGE.replace(",", "|"))
-                except Exception as e:
-                    writerr(colored("ERROR getConfig 2: " + str(e), "red"))
-
-            # If the user provided the --remove-params argument then it overrides the config value
-            if args.remove_params:
-                REMOVE_PARAMS = args.remove_params
-            else:
-                try:
-                    REMOVE_PARAMS = config.get("REMOVE_PARAMS")
-                    if str(REMOVE_PARAMS) == "None":
-                        if verbose():
-                            writerr(
-                                colored(
-                                    "No value for REMOVE_PARAMS in config.yml - default set",
-                                    "yellow",
-                                )
-                            )
-                        REMOVE_PARAMS = DEFAULT_REMOVE_PARAMS
-                except Exception:
-                    if verbose():
-                        writerr(
-                            colored(
-                                "Unable to read REMOVE_PARAMS from config.yml - default set",
-                                "red",
-                            )
-                        )
-                    REMOVE_PARAMS = DEFAULT_REMOVE_PARAMS
-
-        except Exception:
-            if args.config is None:
-                writerr(
-                    colored(
-                        'WARNING: Cannot find file "config.yml", so using default values',
-                        "yellow",
-                    )
-                )
-            else:
-                writerr(
-                    colored(
-                        'WARNING: Cannot find file "'
-                        + args.config
-                        + '", so using default values',
-                        "yellow",
-                    )
-                )
-            usingConfigDefaults = True
-            FILTER_EXTENSIONS = DEFAULT_FILTER_EXTENSIONS
-            FILTER_KEYWORDS = DEFAULT_FILTER_KEYWORDS
-            LANGUAGE = DEFAULT_LANGUAGE
-            REMOVE_PARAMS = DEFAULT_REMOVE_PARAMS
-            reFilterKeywords = re.compile(
-                FILTER_KEYWORDS.replace(",", "|"), re.IGNORECASE
-            )
-            badExtensions = tuple(ext.lower() for ext in FILTER_EXTENSIONS.split(","))
-
-        removeParams = set(REMOVE_PARAMS.split(","))
-
+        configPath = getConfigPath() if args.config is None else Path(args.config)
+        with open(configPath.expanduser(), encoding="utf-8") as f:
+            config = yaml.safe_load(f)
+        if not isinstance(config, dict):
+            raise ValueError("there are no keys in the file")
     except Exception as e:
-        writerr(colored("ERROR getConfig 1: " + str(e), "red"))
+        config = {}
+        usingConfigDefaults = True
+        fileName = args.config or "config.yml"
+        if isinstance(e, FileNotFoundError):
+            message = f'WARNING: Cannot find file "{fileName}", so using default values'
+        else:
+            message = f'WARNING: Unable to read file "{fileName}", so using default values: {e}'
+        writerr(colored(message, "yellow"))
+
+    FILTER_KEYWORDS = args.filter_keywords
+    if FILTER_KEYWORDS is None:
+        FILTER_KEYWORDS = getConfigValue(
+            config, "FILTER_KEYWORDS", DEFAULT_FILTER_KEYWORDS
+        )
+    reFilterKeywords = createRegex(FILTER_KEYWORDS)
+
+    FILTER_EXTENSIONS = args.filter_extensions
+    if FILTER_EXTENSIONS is None:
+        FILTER_EXTENSIONS = getConfigValue(
+            config, "FILTER_EXTENSIONS", DEFAULT_FILTER_EXTENSIONS
+        )
+    badExtensions = tuple(splitList(FILTER_EXTENSIONS.lower()))
+
+    REMOVE_PARAMS = args.remove_params
+    if REMOVE_PARAMS is None:
+        REMOVE_PARAMS = getConfigValue(
+            config, "REMOVE_PARAMS", DEFAULT_REMOVE_PARAMS, verbose()
+        )
+    removeParams = set(splitList(REMOVE_PARAMS))
+
+    # The language codes are only needed if the --language argument was passed
+    if args.language:
+        LANGUAGE = getConfigValue(config, "LANGUAGE", DEFAULT_LANGUAGE)
+        reLangPart = createRegex(LANGUAGE)
 
 
 def ensureConfig():
@@ -350,30 +269,13 @@ def ensureConfig():
     even when running 'urless' or 'urless -h'.
     """
     try:
-        # Determine the config directory based on OS
-        if os.name == "nt":
-            urlessPath = Path(os.path.join(os.getenv("APPDATA", ""), "urless"))
-        elif os.name == "posix":
-            urlessPath = Path(
-                os.path.join(os.path.expanduser("~"), ".config", "urless")
-            )
-        else:
-            urlessPath = Path(
-                os.path.join(
-                    os.path.expanduser("~"),
-                    "Library",
-                    "Application Support",
-                    "urless",
-                )
-            )
-
-        configPath = urlessPath / "config.yml"
+        configPath = getConfigPath()
 
         # If the config file doesn't exist, create it with default values
         if not configPath.exists():
             try:
-                urlessPath.mkdir(parents=True, exist_ok=True)
-                with open(configPath, "w") as f:
+                configPath.parent.mkdir(parents=True, exist_ok=True)
+                with open(configPath, "w", encoding="utf-8") as f:
                     f.write(f"FILTER_KEYWORDS: {DEFAULT_FILTER_KEYWORDS}\n")
                     f.write(f"FILTER_EXTENSIONS: {DEFAULT_FILTER_EXTENSIONS}\n")
                     f.write(f"LANGUAGE: {DEFAULT_LANGUAGE}\n")
@@ -445,7 +347,7 @@ def createPattern(path: str) -> str:
             name = "\0GUID"
         elif reIntPart.fullmatch(name):
             name = "\0INT"
-        elif reLangPart is not None and reLangPart.fullmatch(name.lower()):
+        elif reLangPart is not None and reLangPart.fullmatch(name):
             name = "\0LANG"
         newParts.append(";".join([name] + [getParamName(param) for param in params]))
     return "/".join(newParts)
@@ -455,22 +357,14 @@ def hasFilterKeyword(path: str) -> bool:
     """
     checks if the url matches the blacklist regex
     """
-    global reFilterKeywords
-    try:
-        return reFilterKeywords.search(path)
-    except Exception as e:
-        writerr(colored("ERROR hasFilterKeyword 1: " + str(e), "red"))
+    return reFilterKeywords is not None and reFilterKeywords.search(path) is not None
 
 
 def hasBadExtension(path: str) -> bool:
     """
     checks if a url has a blacklisted extension
     """
-    global badExtensions
-    try:
-        return path.lower().endswith(badExtensions)
-    except Exception as e:
-        writerr(colored("ERROR hasBadExtension 1: " + str(e), "red"))
+    return path.lower().endswith(badExtensions)
 
 
 def processUrl(line):
@@ -715,7 +609,10 @@ def showOptionsAndConfig():
                 writerr(
                     colored("-config: " + args.config, "magenta")
                     + colored(" The path of the YML config file.", "white")
-                    + colored(" WARNING: Not found, so using default values.", "yellow")
+                    + colored(
+                        " WARNING: Unable to read it, so using default values.",
+                        "yellow",
+                    )
                 )
             else:
                 writerr(
@@ -723,7 +620,7 @@ def showOptionsAndConfig():
                     + colored(" The path of the YML config file.", "white")
                 )
 
-        if args.filter_keywords:
+        if args.filter_keywords is not None:
             writerr(
                 colored("-fk (Keywords to Filter): ", "magenta")
                 + colored(args.filter_keywords, "white")
@@ -734,7 +631,7 @@ def showOptionsAndConfig():
                 + colored(FILTER_KEYWORDS, "white")
             )
 
-        if args.filter_extensions:
+        if args.filter_extensions is not None:
             writerr(
                 colored("-fe (Extensions to Filter): ", "magenta")
                 + colored(args.filter_extensions, "white")
@@ -758,7 +655,7 @@ def showOptionsAndConfig():
                 )
             )
 
-        if args.remove_params:
+        if args.remove_params is not None:
             writerr(
                 colored("-rp (Params to Remove): ", "magenta")
                 + colored(args.remove_params, "white")
@@ -806,7 +703,7 @@ def showOptionsAndConfig():
                 )
             )
 
-        if args.keep_yyyymm:
+        if args.ignore_querystring:
             writerr(
                 colored("-iq: True", "magenta")
                 + colored(
@@ -860,7 +757,8 @@ def main():
     )
     parser.add_argument(
         "-fk",
-        "--filter_keywords",
+        "--filter-keywords",
+        "--filter_keywords",  # The name in older versions
         action="store",
         help="A comma separated list of keywords to exclude links (if there no parameters). This will override the FILTER_KEYWORDS list specified in config.yml",
         metavar="<comma separated list>",
