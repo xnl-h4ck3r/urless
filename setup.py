@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 import os
 import shutil
-from setuptools import setup, find_packages
+
+from setuptools import find_packages, setup
 
 # Define the target directory for the config.yml file
 target_directory = (

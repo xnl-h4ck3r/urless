@@ -5,21 +5,22 @@
 # Good luck and good hunting! If you really love the tool (or any others), or they helped you find an awesome bounty, consider BUYING ME A COFFEE! (https://ko-fi.com/xnlh4ck3r) ☕ (I could use the caffeine!)
 
 
-import re
-import os
-import sys
-from typing import Pattern
-import yaml
 import argparse
-import chardet
-from signal import SIGINT, signal
-from urllib.parse import urlparse
-from termcolor import colored
+import os
+import re
+import sys
 from pathlib import Path
+from signal import SIGINT, signal
+from urllib.parse import urlsplit
+
+import chardet
+import yaml
+from termcolor import colored
 
 try:
-    from . import __version__
     import warnings
+
+    from . import __version__
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -40,46 +41,51 @@ LANGUAGE = ""
 REMOVE_PARAMS = ""
 reFilterKeywords = ""
 badExtensions = ()
+removeParams = set()
 
-
-# Regex delimiters
-REGEX_START = "^"
-REGEX_END = "$"
 
 # Regex for a path folder of integer
-REGEX_INTEGER = REGEX_START + r"\d+" + REGEX_END
-reIntPart = re.compile(REGEX_INTEGER)
-patternsInt = {}
+reIntPart = re.compile(r"\d+")
 
 # Regex for a path folder of GUID
-REGEX_GUID = (
-    REGEX_START
-    + "[({]?[a-fA-F0-9]{8}[-]?([a-fA-F0-9]{4}[-]?){3}[a-fA-F0-9]{12}[})]?"
-    + REGEX_END
+reGuidPart = re.compile(
+    r"[({]?[a-fA-F0-9]{8}[-]?([a-fA-F0-9]{4}[-]?){3}[a-fA-F0-9]{12}[})]?"
 )
-reGuidPart = re.compile(REGEX_GUID)
-patternsGUID = {}
 
-# Regex fields for Custom ID
-reCustomIDPart = Pattern
-patternsCustomID = {}
+# Regex for a path folder of a Custom ID, if -rcid / --regex-custom-id is passed
+reCustomIDPart = None
 
 # Regex for path of YYYY/MM
-REGEX_YYYYMM = r"\/[1|2][0|1|9]\\d{2}/[0|1]\\d{1}\/"
-reYYYYMM = re.compile(REGEX_YYYYMM)
+reYYYYMM = re.compile(r"/(19|20)\d{2}/(0[1-9]|1[0-2])(/|$)")
 
-# Regex for path of language code
-reLangPart = Pattern
-patternsLang = {}
+# Regex for path of language code, if -lang / --language is passed
+reLangPart = None
+
+# Regex for a host and port without a scheme, e.g. example.com:8080/path
+reHostAndPort = re.compile(r"[^/?#:@\s]+:\d{1,5}(?=[/?#]|$)")
+
+# Regex for any parameters in the path, e.g. ;jsessionid=1
+rePathParams = re.compile(r";[^/]*")
 
 # Global variables
 args = None
 urlmap = {}
-patternsSeen = []
-outFile = None
 linesOrigCount = 0
 linesFinalCount = 0
 usingConfigDefaults = False
+
+
+class UrlGroup:
+    """
+    The URLs for a host that will be output for a pattern (see createPattern)
+    """
+
+    __slots__ = ("url", "paramNames", "urlsWithParams")
+
+    def __init__(self, url=None):
+        self.url = url  # Only output if there aren't any with parameters
+        self.paramNames = set()
+        self.urlsWithParams = []
 
 
 def verbose():
@@ -154,7 +160,7 @@ def getConfig():
     """
     Try to get the values from the config file, otherwise use the defaults
     """
-    global FILTER_EXTENSIONS, FILTER_KEYWORDS, LANGUAGE, REMOVE_PARAMS, reLangPart, usingConfigDefaults, reFilterKeywords, badExtensions
+    global FILTER_EXTENSIONS, FILTER_KEYWORDS, LANGUAGE, REMOVE_PARAMS, reLangPart, usingConfigDefaults, reFilterKeywords, badExtensions, removeParams
     try:
 
         # Try to get the config file values
@@ -264,9 +270,7 @@ def getConfig():
                     LANGUAGE = DEFAULT_LANGUAGE
                 # Set the language regex
                 try:
-                    reLangPart = re.compile(
-                        REGEX_START + "(" + LANGUAGE.replace(",", "|") + ")" + REGEX_END
-                    )
+                    reLangPart = re.compile(LANGUAGE.replace(",", "|"))
                 except Exception as e:
                     writerr(colored("ERROR getConfig 2: " + str(e), "red"))
 
@@ -321,6 +325,8 @@ def getConfig():
                 FILTER_KEYWORDS.replace(",", "|"), re.IGNORECASE
             )
             badExtensions = tuple(ext.lower() for ext in FILTER_EXTENSIONS.split(","))
+
+        removeParams = set(REMOVE_PARAMS.split(","))
 
     except Exception as e:
         writerr(colored("ERROR getConfig 1: " + str(e), "red"))
@@ -379,168 +385,60 @@ def handler(signal_received, frame):
     sys.exit()
 
 
-def paramsToDict(params: str) -> list:
-    """
-    converts query string to dict
-    """
-    try:
-        the_dict = {}
-        if params:
-            for pair in params.split("&"):
-                # If there is a parameter but no = then add a value of {EMPTY}
-                if pair.find("=") < 0:
-                    key = pair + "{EMPTY}"
-                    the_dict[key] = "{EMPTY}"
-                else:
-                    parts = pair.split("=")
-                    try:
-                        the_dict[parts[0]] = parts[1]
-                    except IndexError:
-                        pass
-        return the_dict
-    except Exception as e:
-        writerr(colored("ERROR paramsToDict 1: " + str(e), "red"))
-
-
-def dictToParams(params: dict) -> str:
-    """
-    converts dict of params to query string
-    """
-    try:
-        # If a parameter has a value of {EMPTY} then just the name will be written and no =
-        stringed = [
-            name if value == "{EMPTY}" else name + "=" + value
-            for name, value in params.items()
-        ]
-
-        # Only add a ? at the start of parameters, unless the first starts with #
-        if list(params.keys())[0][:1] == "#":
-            paramString = "".join(stringed)
-        else:
-            paramString = "?" + "&".join(stringed)
-
-        # If a there are any parameters with {EMPTY} in the name then remove the string
-        return paramString.replace("{EMPTY}", "")
-    except Exception as e:
-        writerr(colored("ERROR dictToParams 1: " + str(e), "red"))
-
-
-def compareParams(currentParams: list, newParams: dict) -> bool:
-    """
-    checks if newParams contain a param
-    that doesn't exist in currentParams
-    """
-    try:
-        ogSet = set([])
-        for each in currentParams:
-            for key in each.keys():
-                ogSet.add(key)
-        return set(newParams.keys()) - ogSet
-    except Exception as e:
-        writerr(colored("ERROR compareParams 1: " + str(e), "red"))
-
-
 def isUnwantedContent(path: str) -> bool:
     """
     Checks any potentially unwanted patterns (unless specified otherwise) such as blog/news content
     """
-    try:
-        unwanted = False
+    if not args.keep_human_written:
+        # If the path has more than 3 dashes '-' AND isn't a GUID AND (if specified) isn't a Custom ID, then assume it's human written content, e.g. blog
+        for part in path.split("/"):
+            if (
+                part.count("-") > 3
+                and not reGuidPart.fullmatch(part)
+                and not isCustomID(part)
+            ):
+                return True
 
-        if not args.keep_human_written:
-            # If the path has more than 3 dashes '-' AND isn't a GUID AND (if specified) isn't a Custom ID, then assume it's human written content, e.g. blog
-            for part in path.split("/"):
-                if part.count("-") > 3:
-                    if str(reCustomIDPart.pattern) == "":
-                        if not reGuidPart.search(part) and reCustomIDPart.search(part):
-                            unwanted = True
-                    else:
-                        if not reGuidPart.search(part):
-                            unwanted = True
+    # If it contains a year and month in the path then assume like blog/news content, e.g. .../2019/06/...
+    return not args.keep_yyyymm and reYYYYMM.search(path) is not None
 
-        if not args.keep_yyyymm:
-            # If it contains a year and month in the path then assume like blog/news content, r.g. .../2019/06/...
-            if reYYYYMM.search(path):
-                unwanted = True
 
-        return unwanted
-    except Exception as e:
-        writerr(colored("ERROR isUnwantedContent 1: " + str(e), "red"))
+def isCustomID(part: str) -> bool:
+    """
+    Checks if a part of a path is a Custom ID, if the -rcid / --regex-custom-id argument was passed
+    """
+    return reCustomIDPart is not None and reCustomIDPart.fullmatch(part) is not None
+
+
+def getParamName(param: str) -> str:
+    """
+    Get the name of a parameter. The = is included so that a parameter with a value is different to one without
+    """
+    name, equals, _ = param.partition("=")
+    return name + equals
 
 
 def createPattern(path: str) -> str:
     """
-    creates patterns for urls with integers or GUIDs in them
+    Creates a pattern for a path by replacing any Custom ID, GUID, integer and language code with the type.
+    If URLs for the same host have the same pattern, then those are the only differences in the paths
     """
-    global patternsGUID, patternsInt, patternsCustomID, patternsLang
-    try:
-        newParts = []
-
-        regexInt = False
-        regexGUID = False
-        regexCustom = False
-        regexLang = False
-        for part in path.split("/"):
-            if part == "":
-                newParts.append(part)
-            elif str(reCustomIDPart.pattern) != "" and reCustomIDPart.search(part):
-                regexCustom = True
-                newParts.append(reCustomIDPart.pattern)
-            elif reGuidPart.search(part):
-                regexGUID = True
-                newParts.append(reGuidPart.pattern)
-            elif reIntPart.match(part):
-                regexInt = True
-                newParts.append(reIntPart.pattern)
-            elif args.language and reLangPart.match(part.lower()):
-                regexLang = True
-                newParts.append(reLangPart.pattern)
-            else:
-                newParts.append(part)
-        createdPattern = "/".join(newParts)
-
-        # Depending on the type of regex, add the found pattern to the dictionary if it hasn't been added already
-        if regexCustom and createdPattern not in patternsCustomID:
-            patternsCustomID[createdPattern] = path
-        elif regexGUID and createdPattern not in patternsGUID:
-            patternsGUID[createdPattern] = path
-        elif regexInt and createdPattern not in patternsInt:
-            patternsInt[createdPattern] = path
-        elif regexLang and createdPattern not in patternsLang:
-            patternsLang[createdPattern] = path
-
-        return createdPattern
-    except Exception as e:
-        writerr(colored("ERROR createPattern 1: " + str(e), "red"))
-
-
-def patternExists(pattern: str) -> bool:
-    """
-    Checks if a pattern exists
-    """
-    try:
-        for i, seen_pattern in enumerate(patternsSeen):
-            if pattern == seen_pattern:
-                patternsSeen[i] = pattern
-                return True
-            elif seen_pattern in pattern:
-                return True
-        return False
-    except Exception as e:
-        writerr(colored("ERROR patternExists 1: " + str(e), "red"))
-
-
-def matchesPatterns(path: str) -> bool:
-    """
-    checks if the url matches any of the regex patterns
-    """
-    try:
-        for pattern in patternsSeen:
-            if re.search(pattern, re.escape(path)) is not None:
-                return True
-        return False
-    except Exception as e:
-        writerr(colored("ERROR matchesPatterns 1: " + str(e), "red"))
+    newParts = []
+    for part in path.split("/"):
+        # Only compare the names of any parameters in the path, e.g. ;jsessionid=1
+        name, *params = part.split(";")
+        if name == "":
+            pass
+        elif isCustomID(name):
+            name = "\0CUSTOM"
+        elif reGuidPart.fullmatch(name):
+            name = "\0GUID"
+        elif reIntPart.fullmatch(name):
+            name = "\0INT"
+        elif reLangPart is not None and reLangPart.fullmatch(name.lower()):
+            name = "\0LANG"
+        newParts.append(";".join([name] + [getParamName(param) for param in params]))
+    return "/".join(newParts)
 
 
 def hasFilterKeyword(path: str) -> bool:
@@ -565,85 +463,95 @@ def hasBadExtension(path: str) -> bool:
         writerr(colored("ERROR hasBadExtension 1: " + str(e), "red"))
 
 
-def removeParameters(params) -> dict:
-    """
-    Removes any parameters from the parameter dictionary
-    """
-    global REMOVE_PARAMS
-    try:
-        # For every parameter name in the REMOVE_PARAMS list, remove from the dictionary passed
-        for param in REMOVE_PARAMS.split(","):
-            if param in params:
-                del params[param]
-        return params
-    except Exception as e:
-        writerr(colored("ERROR removeParameters 1: " + str(e), "red"))
-
-
 def processUrl(line):
-
+    """
+    Process a line from the input, and add the URL to the map if it is wanted. The URL is not changed, apart from
+    the default ports, unwanted parameters and trailing slash being removed
+    """
     try:
-        parsed = urlparse(line.strip())
+        line = line.strip()
 
-        # Set the host
-        scheme = parsed.scheme
-        if scheme == "":
-            host = parsed.netloc
-        else:
-            host = scheme + "://" + parsed.netloc
+        # If the -iq / --ignore-querystring argument was passed, remove any querystring and fragment (unless -fnp is passed, in which case the fragment is only removed if a query string exists too)
+        if args.ignore_querystring:
+            line = line.split("?")[0]
+            if not args.fragment_not_param:
+                line = line.split("#")[0]
 
-        # If the link specifies port 80 or 443, e.g. http://example.com:80, then remove the port
-        if str(parsed.port) == "80":
-            host = host.replace(":80", "", 1)
-        if str(parsed.port) == "443":
-            host = host.replace(":443", "", 1)
-
-        # Build the path and parameters
-        path, params = parsed.path, paramsToDict(parsed.query)
-
-        # Remove any necessary parameters
-        params = removeParameters(params)
-
-        # If there is a fragment...
-        #   if arg -fnp / --fragment-not-param was passed, change the path to include the hash,
-        #   else, add as the last parameter with a name but with value {EMPTY} that doesn't add an = afterwards
-        if parsed.fragment:
-            if args.fragment_not_param:
-                path = path + "#" + parsed.fragment
-            else:
-                params["#" + parsed.fragment] = "{EMPTY}"
-
-        # Add the host to the map if it hasn't already been seen
-        if host not in urlmap:
-            urlmap[host] = {}
-
-        # If the path has an extension we want to exclude, then just return to continue with the next line
-        if hasBadExtension(path):
+        # Ignore blank lines
+        if line == "":
             return
 
-        # If there are no parameters (or the --disregard-params argument was passed) and path isn't empty
-        if (not params or args.disregard_params) and path != "":
-
-            # If its unwanted content or has a keyword to be excluded, then just return to continue with the next line
-            if isUnwantedContent(path) or hasFilterKeyword(path):
-                return
-
-            # If the current path already matches a previously saved pattern then just return to continue with the next line
-            if matchesPatterns(path):
-                return
-
-        # If the path has ++ in it for any reason, then just output "as is" otherwise it will raise a regex Multiple Repeat Error
-        if path.find("++") > 0:
-            pattern = path
+        # If there is a port but no scheme, then make sure the host isn't mistaken for a scheme
+        if reHostAndPort.match(line):
+            parsed = urlsplit("//" + line)
         else:
-            # Create a pattern for the current path
-            pattern = createPattern(path)
+            parsed = urlsplit(line)
 
-        # Update the url map
-        if pattern not in urlmap[host]:
-            urlmap[host][pattern] = [params] if params else []
-        elif params and compareParams(urlmap[host][pattern], params):
-            urlmap[host][pattern].append(params)
+        # If the link specifies port 80 or 443, e.g. http://example.com:80, then remove the port
+        host = parsed.netloc
+        if parsed.port in (80, 443):
+            host = host.rsplit(":", 1)[0]
+
+        # If there is no scheme then the host can't be identified, so it is just the start of the path
+        path = parsed.path
+        if parsed.scheme == "":
+            path = host + path
+            host = ""
+        elif host != "" or line[len(parsed.scheme) :].startswith("://"):
+            host = parsed.scheme + "://" + host
+        else:
+            host = parsed.scheme + ":"
+
+        # Remove any trailing slash, unless the -ks / --keep-slash argument was passed
+        if not args.keep_slash:
+            if parsed.query and path.endswith("/"):
+                path = path[:-1]
+            elif not parsed.query and not parsed.fragment:
+                path = path.rstrip("/")
+
+        # Any parameters in the path are not checked by the filters
+        filterPath = rePathParams.sub("", path)
+
+        # If the path has an extension we want to exclude, then just return to continue with the next line
+        if hasBadExtension(filterPath):
+            return
+
+        # Get the parameters, without any that should be removed
+        params = [
+            param
+            for param in parsed.query.split("&")
+            if parsed.query and param.split("=")[0] not in removeParams
+        ]
+        paramNames = {getParamName(param) for param in params}
+        query = "?" + "&".join(params) if params else ""
+
+        # If there is a fragment...
+        #   if arg -fnp / --fragment-not-param was passed, it is part of the path,
+        #   else, it is treated like a parameter
+        fragment = "#" + parsed.fragment if parsed.fragment else ""
+        pattern = createPattern(path)
+        if fragment and args.fragment_not_param:
+            filterPath = filterPath + fragment
+            pattern = createPattern(path + fragment)
+        elif fragment:
+            paramNames.add(fragment)
+
+        # If there are no parameters (or the --disregard-params argument was passed) and path isn't empty,
+        # and it's unwanted content or has a keyword to be excluded, then just return to continue with the next line
+        if (not paramNames or args.disregard_params) and filterPath != "":
+            if isUnwantedContent(filterPath) or hasFilterKeyword(filterPath):
+                return
+
+        # Only keep the first URL for each pattern, and then any others that have a new parameter
+        url = host + path + query + fragment
+        patterns = urlmap.setdefault(host, {})
+        if not paramNames:
+            patterns.setdefault(pattern, UrlGroup(url))
+        else:
+            group = patterns.setdefault(pattern, UrlGroup())
+            if not paramNames <= group.paramNames:
+                group.paramNames |= paramNames
+                group.urlsWithParams.append(url)
 
     except ValueError:
         if verbose():
@@ -656,35 +564,12 @@ def processUrl(line):
         writerr(colored("ERROR processUrl 1: " + str(e), "red"))
 
 
-def processLine(line):
-    """
-    Process a line from the input based on whether the -ks / --keep-slash argument was passed
-    """
-    # If the -ks / --keep-slash argument was passed, then just add all URLs,
-    # else remove the trailing slash form any URLs (before any query string)
-    if args.keep_slash:
-        line = line.rstrip("\n")
-    else:
-        if line.find("/?") > 0:
-            line = line.replace("/?", "?", 1)
-        else:
-            line = line.rstrip("\n").rstrip("/")
-
-    # If the -iq / --ignore-querystring argument was passed, remove any querystring and fragment (unless -fnp is passed, in which case the fragment is only removed if a query string exists too)
-    if args.ignore_querystring:
-        if args.fragment_not_param:
-            line = line.split("?")[0]
-        else:
-            line = line.split("?")[0].split("#")[0]
-    return line
-
-
 def processInput():
     global linesOrigCount
     try:
         if not sys.stdin.isatty():
             for line in sys.stdin:
-                processUrl(processLine(line))
+                processUrl(line)
         else:
             with open(os.path.expanduser(args.input), "rb") as f:
                 result = chardet.detect(f.read())  # or readline if the file is large
@@ -692,11 +577,11 @@ def processInput():
             try:
                 linesOrigCount = 0
                 with open(
-                    os.path.expanduser(args.input), "r", encoding=result["encoding"]
+                    os.path.expanduser(args.input), encoding=result["encoding"]
                 ) as inFile:
                     for line in inFile:
                         linesOrigCount += 1
-                        processUrl(processLine(line))
+                        processUrl(line)
             except Exception as e:
                 writerr(colored("ERROR processInput 2 " + str(e), "red"))
     except Exception as e:
@@ -704,7 +589,7 @@ def processInput():
 
 
 def processOutput():
-    global linesFinalCount, linesOrigCount, patternsGUID, patternsInt, patternsCustomID, patternsLang
+    global linesFinalCount
     try:
         # If an output file was specified, open it
         if args.output is not None:
@@ -714,55 +599,15 @@ def processOutput():
                 writerr(colored("ERROR processOutput 2 " + str(e), "red"))
 
         # Output all URLs
-        for host, value in urlmap.items():
-            for path, params in value.items():
-
-                # Replace the regex pattern in the path with the first occurrence of that pattern found
-                try:
-                    customRegexFound = False
-                    if (
-                        str(reCustomIDPart.pattern) != ""
-                        and path.find(str(reCustomIDPart.pattern)) > 0
-                    ):
-                        for pattern in patternsCustomID:
-                            if pattern == path:
-                                path = patternsCustomID[pattern]
-                                customRegexFound = True
-                    if not customRegexFound:
-                        if path.find(REGEX_GUID) > 0:
-                            for pattern in patternsGUID:
-                                if pattern == path:
-                                    path = patternsGUID[pattern]
-                        elif path.find(REGEX_INTEGER) > 0:
-                            for pattern in patternsInt:
-                                if pattern == path:
-                                    path = patternsInt[pattern]
-                        elif path.find(str(reLangPart.pattern)) > 0:
-                            for pattern in patternsLang:
-                                if pattern == path:
-                                    path = patternsLang[pattern]
-                except Exception as e:
-                    writerr(colored("ERROR processOutput 4: " + str(e), "red"))
-
-                if params:
-                    for param in params:
-                        linesFinalCount = linesFinalCount + 1
-                        # If an output file was specified, write to the file
-                        if args.output is not None:
-                            outFile.write(host + path + dictToParams(param) + "\n")
-                        else:
-                            # If output is piped or the --output argument was not specified, output to STDOUT
-                            if not sys.stdin.isatty() or args.output is None:
-                                write(host + path + dictToParams(param))
-                else:
+        for patterns in urlmap.values():
+            for group in patterns.values():
+                for url in group.urlsWithParams or [group.url]:
                     linesFinalCount = linesFinalCount + 1
-                    # If an output file was specified, write to the file
+                    # If an output file was specified, write to the file, otherwise output to STDOUT
                     if args.output is not None:
-                        outFile.write(host + path + "\n")
+                        outFile.write(url + "\n")
                     else:
-                        # If output is piped or the --output argument was not specified, output to STDOUT
-                        if not sys.stdin.isatty() or args.output is None:
-                            write(host + path)
+                        write(url)
 
         if verbose() and sys.stdin.isatty():
             writerr(
@@ -914,7 +759,7 @@ def showOptionsAndConfig():
 
         if args.regex_custom_id:
             write(
-                colored("-rcid: '" + str(reCustomIDPart.pattern) + "'", "magenta")
+                colored("-rcid: '" + args.regex_custom_id + "'", "magenta")
                 + colored(" USE WITH CAUTION! ", "red")
                 + colored(
                     "Regex for a Custom ID that your target uses. Ensure the value is passed in quotes. See the README for more details on this.",
@@ -940,17 +785,9 @@ def showOptionsAndConfig():
 def argCheckRegexCustomID(value):
     global reCustomIDPart
     try:
-
-        # If the Custom ID regex was passed, then prefix with ^ and suffix with $ if they are not there already
+        # The regex has to match the whole part of the path, so it doesn't matter if it has ^ and $ or not
         if value != "":
-            if value[0] != REGEX_START:
-                value = REGEX_START + value
-            if value[-1] != REGEX_END:
-                value = value + REGEX_END
-
-        # Try to compile the regex
-        reCustomIDPart = re.compile(value)
-
+            reCustomIDPart = re.compile(value)
         return value
     except Exception:
         raise argparse.ArgumentTypeError("Valid regex must be passed.")
@@ -958,7 +795,7 @@ def argCheckRegexCustomID(value):
 
 def main():
 
-    global args, urlmap, patternsSeen, patternsInt, patternsCustomID, patternsGUID, patternsLang
+    global args, urlmap
 
     # Ensure config.yml exists before anything else
     ensureConfig()
@@ -1115,11 +952,6 @@ def main():
 
     finally:  # Clean up
         urlmap = None
-        patternsSeen = None
-        patternsCustomID = None
-        patternsGUID = None
-        patternsInt = None
-        patternsLang = None
 
 
 if __name__ == "__main__":
