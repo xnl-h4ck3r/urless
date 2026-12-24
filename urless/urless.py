@@ -6,6 +6,8 @@
 
 
 import argparse
+import codecs
+import io
 import os
 import re
 import sys
@@ -13,7 +15,6 @@ from pathlib import Path
 from signal import SIGINT, signal
 from urllib.parse import urlsplit
 
-import chardet
 import yaml
 from termcolor import colored
 
@@ -112,6 +113,13 @@ def writerr(text=""):
     sys.stderr.write(text + "\n")
 
 
+def stdinIsTerminal():
+    """
+    Checks if urless is being run by a user, instead of having input piped to it or being run by a script
+    """
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
 def showVersion():
     try:
         try:
@@ -120,13 +128,13 @@ def showVersion():
                 timeout=3,
             )
         except Exception:
-            write(
+            writerr(
                 "Current urless version "
                 + __version__
                 + " (unable to check if latest)\n"
             )
         if __version__ == resp.text.split("=")[1].replace('"', "").strip():
-            write(
+            writerr(
                 "Current urless version "
                 + __version__
                 + " ("
@@ -134,7 +142,7 @@ def showVersion():
                 + ")\n"
             )
         else:
-            write(
+            writerr(
                 "Current urless version "
                 + __version__
                 + " ("
@@ -146,13 +154,15 @@ def showVersion():
 
 
 def showBanner():
-    write("")
-    write(colored(r"  __  _ ____  _   ___  ___ ____ ", "red"))
-    write(colored(r" | | | |  _ \| | / _ \/ __/ __/ ", "yellow"))
-    write(colored(r" | | | | |_) | ||  __/\__ \__ \ ", "green"))
-    write(colored(r" | |_| |  _ <| |_\___/\___/___/ ", "cyan"))
-    write(colored(r"  \___/|_| \_\___/", "magenta") + colored("by Xnl-h4ck3r", "white"))
-    write("")
+    writerr("")
+    writerr(colored(r"  __  _ ____  _   ___  ___ ____ ", "red"))
+    writerr(colored(r" | | | |  _ \| | / _ \/ __/ __/ ", "yellow"))
+    writerr(colored(r" | | | | |_) | ||  __/\__ \__ \ ", "green"))
+    writerr(colored(r" | |_| |  _ <| |_\___/\___/___/ ", "cyan"))
+    writerr(
+        colored(r"  \___/|_| \_\___/", "magenta") + colored("by Xnl-h4ck3r", "white")
+    )
+    writerr("")
     showVersion()
 
 
@@ -565,51 +575,80 @@ def processUrl(line):
 
 
 def processInput():
+    """
+    Process every line of the -i / --input file if it was passed, otherwise every line of STDIN
+    """
     global linesOrigCount
-    try:
-        if not sys.stdin.isatty():
-            for line in sys.stdin:
-                processUrl(line)
-        else:
-            with open(os.path.expanduser(args.input), "rb") as f:
-                result = chardet.detect(f.read())  # or readline if the file is large
+    if args.input is None:
+        source = sys.stdin.buffer
+    else:
+        try:
+            source = open(os.path.expanduser(args.input), "rb")
+        except Exception as e:
+            writerr(colored("ERROR: Unable to read the input file: " + str(e), "red"))
+            sys.exit(1)
 
-            try:
-                linesOrigCount = 0
-                with open(
-                    os.path.expanduser(args.input), encoding=result["encoding"]
-                ) as inFile:
-                    for line in inFile:
-                        linesOrigCount += 1
-                        processUrl(line)
-            except Exception as e:
-                writerr(colored("ERROR processInput 2 " + str(e), "red"))
+    # Any characters that aren't valid UTF-8 are kept as they are (see setOutputEncoding)
+    encoding, errors = "utf-8-sig", "surrogateescape"
+    if source.peek(2)[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        encoding, errors = "utf-16", "replace"
+    lines = io.TextIOWrapper(source, encoding=encoding, errors=errors)
+    try:
+        for line in lines:
+            linesOrigCount += 1
+            processUrl(line)
     except Exception as e:
         writerr(colored("ERROR processInput 1: " + str(e), "red"))
+    lines.detach()  # Otherwise STDIN would be closed
+
+
+def setOutputEncoding():
+    """
+    Make sure that any URL can be written to STDOUT, whatever characters it has
+    """
+    try:
+        if sys.stdout.isatty():
+            sys.stdout.reconfigure(errors="replace")
+        else:
+            sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
+    except Exception:
+        pass
 
 
 def processOutput():
     global linesFinalCount
     try:
-        # If an output file was specified, open it
+        # If an output file was specified, open it. If that fails then the URLs are written to STDOUT so they aren't lost
+        outFile = None
         if args.output is not None:
             try:
-                outFile = open(os.path.expanduser(args.output), "w")
+                outFile = open(
+                    os.path.expanduser(args.output),
+                    "w",
+                    encoding="utf-8",
+                    errors="surrogateescape",
+                )
             except Exception as e:
-                writerr(colored("ERROR processOutput 2 " + str(e), "red"))
+                writerr(
+                    colored(
+                        "ERROR: Unable to write to the output file, so writing to STDOUT instead: "
+                        + str(e),
+                        "red",
+                    )
+                )
 
         # Output all URLs
         for patterns in urlmap.values():
             for group in patterns.values():
                 for url in group.urlsWithParams or [group.url]:
                     linesFinalCount = linesFinalCount + 1
-                    # If an output file was specified, write to the file, otherwise output to STDOUT
-                    if args.output is not None:
+                    if outFile is not None:
                         outFile.write(url + "\n")
                     else:
                         write(url)
+        sys.stdout.flush()
 
-        if verbose() and sys.stdin.isatty():
+        if verbose() and stdinIsTerminal():
             writerr(
                 colored(
                     "\nInput reduced from "
@@ -622,17 +661,17 @@ def processOutput():
             )
 
         # Close the output file if it was opened
-        try:
-            if args.output is not None:
-                write(
-                    colored("Output successfully written to file: ", "cyan")
-                    + colored(args.output, "white")
-                )
-                write()
-                outFile.close()
-        except Exception as e:
-            writerr(colored("ERROR processOutput 3: " + str(e), "red"))
+        if outFile is not None:
+            outFile.close()
+            writerr(
+                colored("Output successfully written to file: ", "cyan")
+                + colored(args.output, "white")
+                + "\n"
+            )
 
+    except BrokenPipeError:
+        # The program that the output is piped to doesn't want any more, e.g. head. Don't let Python try to write the rest
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     except Exception as e:
         writerr(colored("ERROR processOutput 1: " + str(e), "red"))
 
@@ -640,13 +679,13 @@ def processOutput():
 def showOptionsAndConfig():
     global FILTER_EXTENSIONS, FILTER_KEYWORDS, LANGUAGE, REMOVE_PARAMS, usingConfigDefaults
     try:
-        write(colored("Selected options and config:", "cyan"))
-        write(
+        writerr(colored("Selected options and config:", "cyan"))
+        writerr(
             colored("-i: " + args.input, "magenta")
             + colored(" The input file of URLs to de-clutter.", "white")
         )
         if args.output is not None:
-            write(
+            writerr(
                 colored("-o: " + args.output, "magenta")
                 + colored(
                     " The output file that the de-cluttered URL list will be written to.",
@@ -654,7 +693,7 @@ def showOptionsAndConfig():
                 )
             )
         else:
-            write(
+            writerr(
                 colored("-o: <STDOUT>", "magenta")
                 + colored(
                     " An output file wasn't given, so output will be written to STDOUT.",
@@ -663,7 +702,7 @@ def showOptionsAndConfig():
             )
 
         if args.disregard_params:
-            write(
+            writerr(
                 colored("-dp: True", "magenta")
                 + colored(
                     " When filtering the URLs, they will not be treated differently just because they have parameters.",
@@ -673,45 +712,45 @@ def showOptionsAndConfig():
 
         if args.config:
             if usingConfigDefaults:
-                write(
+                writerr(
                     colored("-config: " + args.config, "magenta")
                     + colored(" The path of the YML config file.", "white")
                     + colored(" WARNING: Not found, so using default values.", "yellow")
                 )
             else:
-                write(
+                writerr(
                     colored("-config: " + args.config, "magenta")
                     + colored(" The path of the YML config file.", "white")
                 )
 
         if args.filter_keywords:
-            write(
+            writerr(
                 colored("-fk (Keywords to Filter): ", "magenta")
                 + colored(args.filter_keywords, "white")
             )
         else:
-            write(
+            writerr(
                 colored("Filter Keywords (from Config.yml): ", "magenta")
                 + colored(FILTER_KEYWORDS, "white")
             )
 
         if args.filter_extensions:
-            write(
+            writerr(
                 colored("-fe (Extensions to Filter): ", "magenta")
                 + colored(args.filter_extensions, "white")
             )
         else:
-            write(
+            writerr(
                 colored("Filter Extensions (from Config.yml): ", "magenta")
                 + colored(FILTER_EXTENSIONS, "white")
             )
 
         if args.language:
-            write(
+            writerr(
                 colored("Languages (from Config.yml): ", "magenta")
                 + colored(LANGUAGE, "white")
             )
-            write(
+            writerr(
                 colored("-lang: True", "magenta")
                 + colored(
                     "If there are multiple URLs with different language codes as a part of the path, only one version of the URL will be output.",
@@ -720,18 +759,18 @@ def showOptionsAndConfig():
             )
 
         if args.remove_params:
-            write(
+            writerr(
                 colored("-rp (Params to Remove): ", "magenta")
                 + colored(args.remove_params, "white")
             )
         else:
-            write(
+            writerr(
                 colored("Remove Params (from Config.yml): ", "magenta")
                 + colored(REMOVE_PARAMS, "white")
             )
 
         if args.keep_slash:
-            write(
+            writerr(
                 colored("-ks: True", "magenta")
                 + colored(
                     "A trailing slash at the end of a URL in input will not be removed. Therefore there may be identical URLs output, one with and one without a trailing slash.",
@@ -740,7 +779,7 @@ def showOptionsAndConfig():
             )
 
         if args.keep_human_written:
-            write(
+            writerr(
                 colored("-khw: True", "magenta")
                 + colored(
                     "Prevent URLs with a path part that contains 3 or more dashes (-) from being removed (e.g. blog post)",
@@ -749,7 +788,7 @@ def showOptionsAndConfig():
             )
 
         if args.keep_yyyymm:
-            write(
+            writerr(
                 colored("-kym: True", "magenta")
                 + colored(
                     "Prevent URLs with a path part that contains a year and month in the format `/YYYY/DD` (e.g. blog or news)",
@@ -758,7 +797,7 @@ def showOptionsAndConfig():
             )
 
         if args.regex_custom_id:
-            write(
+            writerr(
                 colored("-rcid: '" + args.regex_custom_id + "'", "magenta")
                 + colored(" USE WITH CAUTION! ", "red")
                 + colored(
@@ -768,7 +807,7 @@ def showOptionsAndConfig():
             )
 
         if args.keep_yyyymm:
-            write(
+            writerr(
                 colored("-iq: True", "magenta")
                 + colored(
                     " Remove the query string (including URL fragments `#`) so output is unique paths only.",
@@ -776,7 +815,7 @@ def showOptionsAndConfig():
                 )
             )
 
-        write("")
+        writerr("")
 
     except Exception as e:
         writerr(colored("ERROR showOptionsAndConfig 1: " + str(e), "red"))
@@ -808,13 +847,16 @@ def main():
         description="urless - by @Xnl-h4ck3r: De-clutter a list of URLs."
     )
     parser.add_argument(
-        "-i", "--input", action="store", help="A file of URLs to de-clutter."
+        "-i",
+        "--input",
+        action="store",
+        help="A file of URLs to de-clutter. If not passed, the URLs are read from STDIN.",
     )
     parser.add_argument(
         "-o",
         "--output",
         action="store",
-        help="The output file that will contain the de-cluttered list of URLs (default: output.txt). If piped to another program, output will be written to STDOUT instead.",
+        help="The output file that will contain the de-cluttered list of URLs (default: STDOUT).",
     )
     parser.add_argument(
         "-fk",
@@ -906,23 +948,24 @@ def main():
         write(colored("urless - v" + __version__, "cyan"))
         sys.exit()
 
+    setOutputEncoding()
+
     try:
         # If no input was given, raise an error
-        if sys.stdin.isatty():
-            if args.input is None:
-                writerr(
-                    colored(
-                        "You need to provide an input with -i argument or through <stdin>.",
-                        "red",
-                    )
+        if args.input is None and (sys.stdin is None or stdinIsTerminal()):
+            writerr(
+                colored(
+                    "You need to provide an input with -i argument or through <stdin>.",
+                    "red",
                 )
-                sys.exit()
+            )
+            sys.exit()
 
         # Get the config settings from the config.yml file
         getConfig()
 
-        # If input is not piped, show the banner, and if --verbose option was chosen show options and config values
-        if sys.stdin.isatty():
+        # If run from a terminal, show the banner, and if --verbose option was chosen show options and config values
+        if stdinIsTerminal():
             # Show banner unless requested to hide
             if not args.no_banner:
                 showBanner()
@@ -940,7 +983,7 @@ def main():
 
     # Show ko-fi link if verbose and not piped
     try:
-        if verbose() and sys.stdin.isatty():
+        if verbose() and stdinIsTerminal():
             writerr(
                 colored(
                     "✅ Want to buy me a coffee? ☕ https://ko-fi.com/xnlh4ck3r 🤘",
