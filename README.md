@@ -1,6 +1,6 @@
 <center><img src="https://github.com/xnl-h4ck3r/urless/blob/main/urless/images/title.png"></center>
 
-## About - v2.7
+## About - v2.8
 
 This is a tool used to de-clutter a list of URLs.
 As a starting point, I took the amazing tool [uro](https://github.com/s0md3v/uro/) by Somdev Sangwan. But I wanted to change a few things, make some improvements (like deal with GUIDs) and make it more customizable.
@@ -39,8 +39,8 @@ pipx install git+https://github.com/xnl-h4ck3r/urless.git
 
 | Argument | Long Argument        | Description                                                                                                                                                                                                                                                                                                                                                                                                     |
 | -------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| -i       | --input              | A file of URLs to de-clutter.                                                                                                                                                                                                                                                                                                                                                                                   |
-| -o       | --output             | The output file that will contain the de-cluttered list of URLs (default: output.txt). If piped to another program, output will be written to STDOUT instead.                                                                                                                                                                                                                                                   |
+| -i       | --input              | A file of URLs to de-clutter. If not passed, the URLs are read from STDIN.                                                                                                                                                                                                                                                                                                                                      |
+| -o       | --output             | The output file that will contain the de-cluttered list of URLs (default: STDOUT).                                                                                                                                                                                                                                                                                                                              |
 | -fk      | --filter-keywords    | A comma separated list of keywords to exclude links (if there no parameters). This will override the `FILTER_KEYWORDS` list specified in config.yml                                                                                                                                                                                                                                                             |
 | -fe      | --filter-extensions  | A comma separated list of file extensions to exclude. This will override the `FILTER_EXTENSIONS` list specified in `config.yml`                                                                                                                                                                                                                                                                                 |
 | -rp      | --remove-params      | A comma separated list of **case senistive** parameters to remove from ALL URLs. This will override the `REMOVE_PARAMS` list specified in `config.yml`. This can be useful to remove cache buster parameters for example.\*\*                                                                                                                                                                                   |
@@ -64,7 +64,7 @@ I'll explain this below, but first here are some terms that will be used:
 
 - **FILTER-EXTENSIONS**: This refers to the list of extensions that can either be passed with `-fe`, specified with `FILTER_EXTENSIONS` in the `config.yml`, or if neither of those exist, a default list of `.css,.ico,.jpg,.jpeg,.png,.bmp,.svg,.img,.gif,.mp4,.flv,.ogv,.webm,.webp,.mov,.mp3,.m4a,.m4p,.scss,.tif,.tiff,.ttf,.otf,.woff,.woff2,.bmp,.ico,.eot,.htc,.rtf,.swf,.image`.
 - **FILTER-KEYWORDS**: This refers to the list of keywords that can either be passed with `-fk`, specified with `FILTER_KEYWORDS` in the `config.yml`, or if neither of those exist, a default list of `blog,article,news,bootstrap,jquery,captcha,node_modules`
-- **LANGUAGE**: This refers to the list of language codes that can be specified with `LANGUAGE` in the `config.yml`, or if it doesn't exist, a default list of the most common codes `en,en-us,en-gb,fr,de,pl,nl,fi,sv,it,es,pt,ru,pt-br,es-mx,zh-tw,js.ko`
+- **LANGUAGE**: This refers to the list of language codes that can be specified with `LANGUAGE` in the `config.yml`, or if it doesn't exist, a default list of the most common codes `en,en-us,en-gb,fr,de,pl,nl,fi,sv,it,es,pt,ru,pt-br,es-mx,zh-tw,ja,ko` etc.
 - **UNWANTED-CONTENT**:
   - A section of the URL path contains more than 3 dashes (`-`), BUT isn't a GUID. This implies human written content, e.g. `how-to-hack-the-planet`. If arg `-khw` is passed, then this won't be removed.
   - The URL contains `/YYYY/MM/` , e.g. a year, month . This is usually static content such as a blog. If arg `-kym` is passed, then this won't be removed.
@@ -76,12 +76,12 @@ Here's what happens:
 - If the URL has NO parameters **OR** the `-dp`/`--disregard-params` argument was passed:
   - If the URL contains a **FILTER-KEYWORDS** or **UNWANTED-CONTENT**, it will be removed.
   - if the URL query string contains unwanted parameters specified in config `REMOVE_PARAMS` (or overridden wit argument `-rp`/`--remove-params`), they will be removed from all URLs before processing.
-  - If `-rcid`/`--regex-custom-id` is passed and the URL path contains a Custom ID, only one match to the Custom ID regex will be included if there are multiple URLs where that is the only difference.
-  - If the URL path contains a GUID, only one of the GUIDs will be included if there are multiple URLs where the GUID is the only difference.
-  - If the URL path contains an Integer ID, only one of the Integer IDs will be included if there are multiple URLs where the Integer ID is the only difference.
+  - If `-rcid`/`--regex-custom-id` is passed and the URL path contains a Custom ID, only one match to the Custom ID regex will be included if there are multiple URLs where that is the only difference (so there will be one for each domain).
+  - If the URL path contains a GUID, only one of the GUIDs will be included if there are multiple URLs where the GUID is the only difference (so there will be one for each domain).
+  - If the URL path contains an Integer ID, only one of the Integer IDs will be included if there are multiple URLs where the Integer ID is the only difference (so there will be one for each domain).
   - If the `-lang` argument is passed and the URL contains a language code (e.g. `en-gb`), only one of the language codes will be included if there are multiple URLs where the language code is different.
 - Else the URL has Parameters (or a fragment `#`) **AND** the `-dp`/`--disregard-params` argument was NOT passed:
-  - If there are multiple URLs with the same parameters, then only URLs with unique parameter values are included.
+  - If there are multiple URLs with the same path (ignoring any different IDs), then only the first URL is included, and any others that have a parameter **name** that hasn't been seen yet. For example, if there is `/x?id=1`, `/x?id=2` and `/x?id=3&debug=1` then `/x?id=1` and `/x?id=3&debug=1` are included.
   - If there are URL's with a Parameter, but no value (or a fragment), then this will be included.
 
 ## Examples
@@ -112,7 +112,7 @@ urless -i target_urls.txt -o output.txt
 
 ## config.yml
 
-The `config.yml` file has the keys which can be updated to suit your needs:
+The `config.yml` file has the keys which can be updated to suit your needs. If a key is missing then the default is used. To turn a filter off, set it to `""`:
 
 - `FILTER_KEYWORDS` - A comma separated list of keywords (e.g. `blog,article,news` etc.) that URLs are checked against in certain circumstances.
 - `FILTER_EXTENSIONS` - A comma separated list of file extensions (e.g. `.css,.jpg,.jpeg` etc.) that all URLs are checked against. If a URL includes any of the strings then it will be excluded from the output.
@@ -135,7 +135,7 @@ There are currently automatic regex checks for a path part being a Globally Uniq
 - You can call `urless` and pass `-rcid 'U-[0-9]{5}[A-Z]'`, then the output would be:
   ```
   https://target.com/blah/U-61723A/settings
-  https://target.com/blah/U-64135C/profile
+  https://target.com/blah/U-61351A/profile
   ```
 
 **IMPORTANT REGEX NOTES:**

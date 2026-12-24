@@ -1,5 +1,32 @@
 ## Changelog
 
+- v2.8
+
+  - Changed
+
+    - BUG FIX: Some URLs were changed in the output. Everything after a second `=` in a parameter value was removed (e.g. `?token=YWJjZA==` and `?url=https://b.com/p?id=5`), only the last of any repeated parameters was kept (e.g. `?id[]=1&id[]=2`), `&` was added before a fragment, parameters in the path were removed (e.g. `;jsessionid=1`), and a `/` at the end of a parameter value was removed.
+    - BUG FIX: The first ID found was used for every domain, and for URLs with different parameters, so URLs that weren't in the input could be output. For example, `a.com/user/111` and `b.com/user/222` gave `a.com/user/111` and `b.com/user/111`. There is still only one URL if an ID is the only difference, but now there is one for each domain and each URL keeps its own ID.
+    - BUG FIX: The `/YYYY/MM` filter has not worked since v1.2. URLs with a year and month in the path are now removed again, unless `-kym` / `--keep-yyyymm` is passed.
+    - BUG FIX: If there was no terminal, e.g. in a script, `cron` or Docker, then `-i` / `--input` was ignored and there was no output. Now `STDIN` is only read if `-i` is not passed.
+    - BUG FIX: If the encoding of the input file was detected incorrectly, or there were any invalid characters in the input, then some or all of the URLs were lost. The encoding is no longer guessed, and any characters that aren't valid UTF-8 are output exactly as they were.
+    - BUG FIX: The banner, and other messages, were included if the output was redirected to a file or another program, e.g. `urless -i input.txt > output.txt`. They are now written to `STDERR`.
+    - BUG FIX: If the output file couldn't be written, all of the URLs were lost. They are now written to `STDOUT` instead.
+    - BUG FIX: If the input file can't be read, an existing output file is no longer replaced with an empty one, and the exit code is 1.
+    - BUG FIX: If `config.yml` couldn't be read, the `-fk`, `-fe` and `-rp` arguments were ignored, and `-lang` failed for every URL.
+    - BUG FIX: If `FILTER_KEYWORDS` or `FILTER_EXTENSIONS` was blank, or ended with a comma, too many URLs were removed. A value of `""` can now be used to turn a filter off, in `config.yml` or as an argument, e.g. `-fk ""`.
+    - BUG FIX: If a keyword wasn't a valid regex, all of the config was ignored with a message that `config.yml` can't be found. It is now matched as plain text, and a warning is shown.
+    - BUG FIX: The argument `--filter-keywords` in the README didn't work because it was named `--filter_keywords`. Both can now be used.
+    - BUG FIX: If `-rcid` / `--regex-custom-id` was passed, URLs with a Custom ID that has more than 3 dashes were removed, and a regex containing `|` matched parts of the path that it shouldn't.
+    - BUG FIX: URLs with a port but no scheme, e.g. `a.com:8080/admin`, were output incorrectly.
+    - BUG FIX: Parameters in `REMOVE_PARAMS` were not removed if they had no value, e.g. `?utm_source`.
+    - BUG FIX: Blank lines in the input are now ignored.
+    - BUG FIX: An error is no longer shown if the output is piped to a program that stops reading, e.g. `head`.
+    - BUG FIX: `-iq` was shown in the options with `-v` if `-kym` was passed.
+    - Input with a lot of different URLs that have IDs is now much quicker, e.g. 40,000 URLs took 15 seconds but now take less than 1 second.
+    - Remove the dependencies `argparse`, `urlparse3` and `chardet`, because they aren't needed.
+    - Correct the README. It said that URLs with unique parameter values are included, but it is unique parameter names. The example for `-rcid` also had the wrong output.
+    - Added tests, which are run on GitHub with Python 3.9 to 3.14.
+
 - v2.7
 
   - New
